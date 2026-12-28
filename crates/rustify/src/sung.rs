@@ -92,6 +92,15 @@ pub fn words(line: &lyrics::LyricLine, length: u64) -> Vec<Word> {
     }
     out
 }
+/// Word timings spread over `[from, until]` for a translated lyric line.
+pub fn timed_words(text: &str, from: u64, until: u64) -> Vec<Word> {
+    let line = lyrics::LyricLine {
+        start_ms: from,
+        words: text.to_owned(),
+        ..Default::default()
+    };
+    words(&line, until.saturating_sub(from).max(1))
+}
 /// How long this look lasts. 0 while something moves, nothing once all of it is over.
 pub fn rest(words: &[Word], now: u64) -> Option<u64> {
     let over = |w: &Word| w.until + if w.held() { SETTLE } else { 0 };
@@ -372,5 +381,13 @@ mod tests {
         let r = rows(&same, 8000);
         assert_eq!((r.len(), r[0].line, r[0].also.len(), r[0].until), (2, Some(0), 1, 4000));
         assert_eq!(r[0].words[0].until, 3700);
+    }
+    #[test]
+    fn translated_words_spread_across_line_window() {
+        let w = timed_words("aku cinta kamu", 1000, 4000);
+        assert_eq!(w.len(), 3);
+        assert_eq!(w[0].from, 1000);
+        assert!(w[0].from < w[1].from && w[1].from < w[2].from);
+        assert!(w.last().unwrap().until <= 4000);
     }
 }

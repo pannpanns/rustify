@@ -63,4 +63,4 @@ jobs:
           git tag "${TAG}"
           git push origin "${TAG}"
           # GITHUB_TOKEN tag pushes do not trigger on.push.tags workflows automatically.
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main
+          gh workflow run release-windows.yml --repo "$GITHUB_REPOSITORY" --ref main

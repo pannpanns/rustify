@@ -7,7 +7,7 @@ use rust_glass::{
 };
 use rustify_core::readings::{self, LineReading};
 use std::rc::Rc;
-use sung::{look_of, looks, rest, rows, Row};
+use sung::{look_of, looks, rest, rows, timed_words, Row};
 
 /// Kana above the words, in em of the line.
 const RUBY: f32 = 0.42;
@@ -426,7 +426,8 @@ impl Desk {
                     let mut voice_y = r.top() + pad * 0.5;
                     for (j, vwords, vstyle) in voices {
                         let text = &l.lines[j].words;
-                        let stack = Stack::new(ui, text, reading(j), translation(j), show, vstyle);
+                        let tr_text = translation(j);
+                        let stack = Stack::new(ui, text, reading(j), tr_text, show, vstyle);
                         let Stack { main, base, ruby, latin, translation, translation_y, height } = stack;
                         let vr = rect(r.left(), voice_y, r.width(), height);
                         voice_y += height + voice_gap;
@@ -488,17 +489,32 @@ impl Desk {
                             if let Some(ms) = rest(vwords, now).filter(|_| on) {
                                 wake(ms)
                             }
+                            if let (Some(t), Some(t_str)) = (&translation, tr_text) {
+                                let tr_from = vwords.first().map_or(l.lines[j].start_ms, |w| w.from);
+                                let tr_until = vwords.last().map_or(line.until, |w| w.until).max(tr_from + 1);
+                                let tr_words = timed_words(t_str, tr_from, tr_until);
+                                let mut tr_looks = looks(&tr_words, t_str, t, now, false, mode == LyricMode::Word);
+                                if !on {
+                                    for l in &mut tr_looks {
+                                        (l.1.lift, l.1.grow) = (l.1.lift * lit, l.1.grow * lit)
+                                    }
+                                }
+                                ui.painter().text_sung(vec2(left(t), at.y + translation_y), t, [dim.fade(0.72), bright.fade(0.88)], scale, origin, |byte| look_of(&tr_looks, byte));
+                                if let Some(ms) = rest(&tr_words, now).filter(|_| on) {
+                                    wake(ms)
+                                }
+                            }
                         } else {
                             ui.painter().text_scaled(at, &main, bright, scale, origin);
                             for (_, _, to, kana) in &ruby {
                                 ui.painter().text_scaled(at + *to, kana, bright, scale, origin)
                             }
+                            if let Some(t) = &translation {
+                                ui.painter().text_scaled(vec2(left(t), at.y + translation_y), t, dim.lerp(WHITE, lit).fade(0.76), scale, origin)
+                            }
                         }
                         if let Some(l) = &latin {
                             ui.painter().text_scaled(vec2(left(l), at.y + base), l, dim.lerp(WHITE, lit).fade(0.72), scale, origin)
-                        }
-                        if let Some(t) = &translation {
-                            ui.painter().text_scaled(vec2(left(t), at.y + translation_y), t, dim.lerp(WHITE, lit).fade(0.76), scale, origin)
                         }
                     }
                 }
