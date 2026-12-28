@@ -87,7 +87,7 @@ fn lang_display_name(code: &str) -> &str {
         "fr" => "French",
         "de" => "German",
         "ms" => "Malay",
-        other => other,
+        _ => code,
     }
 }
 
