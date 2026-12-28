@@ -875,6 +875,9 @@ pub struct Extras {
     pub lyric_translate_lang: String,
     #[serde(default)]
     pub lyric_translate_api_key: String,
+    /// Disables the subtle drifting ambient background in the expanded player.
+    #[serde(default)]
+    pub no_animated_bg: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,

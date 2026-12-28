@@ -258,6 +258,8 @@ impl Desk {
             g,
             hint.or(color).unwrap_or(0x9a60ac),
             self.look.light,
+            self.v.expanded && !self.extra.no_animated_bg && !self.extra.reduce,
+            self.audio.is_playing() && !self.extra.eco,
         );
     }
     /// The look of the version, and what the listener's own style changes about it. The first part

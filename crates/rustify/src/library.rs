@@ -1887,9 +1887,30 @@ impl Desk {
             self.extra.lyric_latin ^= true;
             self.save()
         }
-        if self.setting_switch(ui, tr("Auto-translate lyrics (Indonesian)"), self.extra.lyric_translate) {
+        if self.setting_switch(ui, tr("Auto-translate lyrics"), self.extra.lyric_translate) {
             self.extra.lyric_translate ^= true;
             self.save()
+        }
+        let lang_labels: Vec<&str> = rustify_core::translate::TRANSLATE_LANGUAGES
+            .iter()
+            .map(|(_, label)| *label)
+            .collect();
+        if let Some(b) = self.setting(ui, tr("Translation language")) {
+            let mut selected = rustify_core::translate::language_index(&self.extra.lyric_translate_lang);
+            let picked = ui.in_rect("translate-lang", b, |ui| {
+                ComboBox::new(&mut selected, &lang_labels)
+                    .width(b.width())
+                    .max_height(240.)
+                    .show(ui)
+            });
+            if picked {
+                let next = rustify_core::translate::language_code(selected);
+                if !self.extra.lyric_translate_lang.eq_ignore_ascii_case(next) {
+                    self.extra.lyric_translate_lang = next.to_owned();
+                    self.v.translations.clear();
+                    self.save();
+                }
+            }
         }
         let tr_labels: Vec<&str> = rustify_core::translate::TranslateProvider::ALL
             .iter()
@@ -1929,6 +1950,10 @@ impl Desk {
                 }
             }
             note(ui, tr("Leave empty to fall back to Google (Free)."));
+        }
+        if self.setting_switch(ui, tr("Animated lyrics background"), !self.extra.no_animated_bg) {
+            self.extra.no_animated_bg ^= true;
+            self.save()
         }
         if let Some(b) = self.setting(ui, tr("Timing adjustment")) {
             if icon(

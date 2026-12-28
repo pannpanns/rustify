@@ -12,6 +12,41 @@ const GOOGLE_BATCH_MAX_BYTES: usize = 2800;
 const LLM_BATCH_MAX_LINES: usize = 60;
 const DEEPL_BATCH_MAX_LINES: usize = 50;
 
+pub const TRANSLATE_LANGUAGES: &[(&str, &str)] = &[
+    ("id", "Indonesian"),
+    ("en", "English"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("zh-CN", "Chinese (Simplified)"),
+    ("zh-TW", "Chinese (Traditional)"),
+    ("ms", "Malay"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("pt", "Portuguese"),
+    ("ru", "Russian"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("th", "Thai"),
+    ("vi", "Vietnamese"),
+    ("tl", "Filipino"),
+    ("it", "Italian"),
+    ("nl", "Dutch"),
+    ("tr", "Turkish"),
+];
+
+pub fn language_index(code: &str) -> usize {
+    let trimmed = code.trim();
+    TRANSLATE_LANGUAGES
+        .iter()
+        .position(|(c, _)| c.eq_ignore_ascii_case(trimmed))
+        .unwrap_or(0)
+}
+
+pub fn language_code(index: usize) -> &'static str {
+    TRANSLATE_LANGUAGES.get(index).map_or("id", |(c, _)| *c)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TranslateProvider {
@@ -83,11 +118,32 @@ fn lang_display_name(code: &str) -> &str {
         "ko" => "Korean",
         "zh" | "zh-cn" => "Simplified Chinese",
         "zh-tw" => "Traditional Chinese",
+        "ms" => "Malay",
         "es" => "Spanish",
         "fr" => "French",
         "de" => "German",
-        "ms" => "Malay",
+        "pt" => "Portuguese",
+        "ru" => "Russian",
+        "ar" => "Arabic",
+        "hi" => "Hindi",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "tl" | "fil" => "Filipino",
+        "it" => "Italian",
+        "nl" => "Dutch",
+        "tr" => "Turkish",
         _ => code,
+    }
+}
+
+fn deepl_target_lang(code: &str) -> String {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "zh-cn" => "ZH-HANS".into(),
+        "zh-tw" => "ZH-HANT".into(),
+        "en" => "EN-US".into(),
+        "pt" => "PT-BR".into(),
+        "" => "ID".into(),
+        other => other.to_ascii_uppercase(),
     }
 }
 
@@ -337,7 +393,7 @@ async fn deepl_batch(
     };
     let body = json!({
         "text": batch,
-        "target_lang": lang.to_ascii_uppercase(),
+        "target_lang": deepl_target_lang(lang),
     });
     let resp = client
         .post(url)
@@ -507,5 +563,20 @@ mod tests {
         assert_eq!(h1, h2);
         assert_ne!(h1, h3);
         assert_ne!(h1, h4);
+    }
+
+    #[test]
+    fn language_selector_round_trips_and_maps_deepl() {
+        for (i, (code, _)) in TRANSLATE_LANGUAGES.iter().enumerate() {
+            assert_eq!(language_index(code), i);
+            assert_eq!(language_code(i), *code);
+        }
+        assert_eq!(language_index("unknown"), 0);
+        assert_eq!(language_code(999), "id");
+        assert_eq!(deepl_target_lang("zh-CN"), "ZH-HANS");
+        assert_eq!(deepl_target_lang("zh-tw"), "ZH-HANT");
+        assert_eq!(deepl_target_lang("en"), "EN-US");
+        assert_eq!(deepl_target_lang("pt"), "PT-BR");
+        assert_eq!(deepl_target_lang("id"), "ID");
     }
 }

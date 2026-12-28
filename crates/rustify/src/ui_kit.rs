@@ -1732,6 +1732,8 @@ pub struct Art {
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
+    drift_phase: f64,
+    drift_at: f64,
 }
 fn url_hash(url: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
@@ -1993,7 +1995,16 @@ impl Art {
         ctx.request_repaint()
     }
     /// `light` is the brightest the picture may get behind text, from 0 to 255.
-    pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32, light: f32) {
+    pub fn wallpaper(
+        &mut self,
+        ctx: &mut Context,
+        art: Option<&ImageSet>,
+        g: ImageId,
+        color: u32,
+        light: f32,
+        stage_bg: bool,
+        playing: bool,
+    ) {
         let id = art.and_then(|art| {
             urls(art).find_map(|u| {
                 self.images.get_mut(&*u).map(|e| {
@@ -2047,29 +2058,69 @@ impl Art {
         {
             background_bleed(ctx, g, glow, 0.)
         }
+        let want_ambient = stage_bg && !ctx.theme.reduce_motion && self.wall.is_some();
+        let ambient_t = ctx
+            .animate_bool(Id::new("wall-ambient"), want_ambient, Tuning::SMOOTH)
+            .clamp(0., 1.);
+        if want_ambient && playing {
+            let dt = if self.drift_at > 0. {
+                (ctx.time - self.drift_at).clamp(0., 0.1)
+            } else {
+                0.
+            };
+            self.drift_phase += dt;
+            self.drift_at = ctx.time;
+            // 30 FPS gentle ambient drift — zero per-frame blur, minimal GPU/CPU cost.
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            self.drift_at = ctx.time;
+        }
         let s = ctx.screen;
         let mut p = ctx.background();
-        let uv = rect(0.03, 0.06, 0.94, 0.88);
+        let static_uv = rect(0.03, 0.06, 0.94, 0.88);
+        let ph = self.drift_phase as f32;
+        let mut draw_wall = |img: ImageId, alpha: f32| {
+            if ambient_t <= 0.001 {
+                p.image(s, 0., img, static_uv, Color::white(alpha));
+                return;
+            }
+            let w1 = 0.94 - 0.24 * ambient_t;
+            let h1 = 0.88 - 0.18 * ambient_t;
+            let ox1 = 0.03 + (0.12 + 0.10 * (ph * 0.19).sin()) * ambient_t;
+            let oy1 = 0.06 + (0.09 + 0.09 * (ph * 0.13).cos()) * ambient_t;
+            p.image(s, 0., img, rect(ox1, oy1, w1, h1), Color::white(alpha));
+            let w2 = 0.56;
+            let h2 = 0.56;
+            let ox2 = 0.22 + 0.18 * (ph * 0.23 + 1.7).cos();
+            let oy2 = 0.22 + 0.18 * (ph * 0.17 + 2.4).sin();
+            p.image(
+                s,
+                0.,
+                img,
+                rect(ox2, oy2, w2, h2),
+                Color::white(alpha * 0.45 * ambient_t),
+            );
+        };
         if wall_alpha > 0.001 {
             if let Some(old) = self.previous {
-                p.image(
-                    s,
-                    0.,
+                draw_wall(
                     old,
-                    uv,
-                    Color::white((if self.wall.is_none() { 1. - t } else { 1. }) * wall_alpha),
+                    (if self.wall.is_none() { 1. - t } else { 1. }) * wall_alpha,
                 )
             }
             if let Some(new) = self.wall {
-                p.image(
-                    s,
-                    0.,
-                    new,
-                    uv,
-                    Color::white(t * t * (3. - 2. * t) * wall_alpha),
-                )
+                draw_wall(new, t * t * (3. - 2. * t) * wall_alpha)
             }
             if self.wall.is_some() || self.previous.is_some() {
+                if ambient_t > 0.001 {
+                    p.gradient(
+                        s,
+                        0.,
+                        glow.fade(0.22 * ambient_t * wall_alpha),
+                        Color::TRANSPARENT,
+                        vec2((ph * 0.25).cos(), (ph * 0.19).sin()),
+                    );
+                }
                 let ov = theme.bg_overlay_opacity.unwrap_or(1.);
                 p.gradient(
                     s,
