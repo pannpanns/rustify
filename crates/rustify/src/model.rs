@@ -866,6 +866,15 @@ pub struct Extras {
     /// Japanese, Korean and Chinese in Latin letters below the words.
     #[serde(default)]
     pub lyric_latin: bool,
+    /// Automatically translate lyrics below the original words.
+    #[serde(default)]
+    pub lyric_translate: bool,
+    #[serde(default)]
+    pub lyric_translate_provider: rustify_core::translate::TranslateProvider,
+    #[serde(default = "default_translate_lang")]
+    pub lyric_translate_lang: String,
+    #[serde(default)]
+    pub lyric_translate_api_key: String,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -921,6 +930,9 @@ pub struct Extras {
 }
 fn normal_size() -> usize {
     1
+}
+fn default_translate_lang() -> String {
+    "id".into()
 }
 fn flat_eq() -> [f32; EQ_BANDS] {
     [0.0; EQ_BANDS]
@@ -1123,6 +1135,8 @@ pub struct View {
     pub played_known: bool,
     /// By song. `None` while they are worked out.
     pub readings: HashMap<String, Option<Arc<Vec<rustify_core::readings::LineReading>>>>,
+    /// By `(uri, provider, lang)`. `None` while translating.
+    pub translations: HashMap<String, Option<Arc<Vec<String>>>>,
     /// The song that went into the played ones last.
     pub played_last: String,
     /// The button the player menu grows from, and whether volume is in reach without it.

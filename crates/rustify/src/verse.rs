@@ -62,10 +62,19 @@ struct Stack {
     /// First and last byte, where it goes, and the kana.
     ruby: Vec<(usize, usize, Vec2, Rc<TextLayout>)>,
     latin: Option<Rc<TextLayout>>,
+    translation: Option<Rc<TextLayout>>,
+    translation_y: f32,
     height: f32,
 }
 impl Stack {
-    fn new(ui: &mut Ui, words: &str, reading: Option<&LineReading>, show: [bool; 2], style: &TextStyle) -> Self {
+    fn new(
+        ui: &mut Ui,
+        words: &str,
+        reading: Option<&LineReading>,
+        translation: Option<&str>,
+        show: [bool; 2],
+        style: &TextStyle,
+    ) -> Self {
         let size = style.size;
         let kana = reading.map_or(&[][..], |r| if show[0] { &r.ruby } else { &[] });
         let main = ui.layout_text(words, &if kana.is_empty() { *style } else { style.leading(RUBY_LEADING) });
@@ -79,10 +88,13 @@ impl Stack {
         }
         let below = TextStyle { size: (size * 0.52).max(12.), weight: Weight::Semibold, ..*style };
         let latin = reading.filter(|r| show[1] && !r.roman.is_empty()).map(|r| ui.layout_text(&r.roman, &below));
+        let below_tr = TextStyle { size: (size * 0.50).max(12.), weight: Weight::Medium, ..*style };
+        let translation = translation.filter(|s| !s.is_empty()).map(|s| ui.layout_text(s, &below_tr));
         // The last line has no kana below it that need room.
         let base = main.size.y.max(size) - if ruby.is_empty() { 0. } else { size * 0.24 };
-        let height = base + latin.as_ref().map_or(0., |l| l.size.y);
-        Self { main, base, ruby, latin, height }
+        let translation_y = base + latin.as_ref().map_or(0., |l| l.size.y + 2.);
+        let height = translation_y + translation.as_ref().map_or(0., |t| t.size.y);
+        Self { main, base, ruby, latin, translation, translation_y, height }
     }
 }
 
@@ -128,11 +140,45 @@ impl Desk {
         self.jobs.readings(uri.to_owned(), l.lines.iter().map(|l| l.words.clone()).collect());
         None
     }
+    /// Translated lines of a song, once fetched or loaded from cache.
+    fn translations(&mut self, uri: &str, l: &lyrics::Lyrics) -> Option<Arc<Vec<String>>> {
+        if !self.extra.lyric_translate {
+            return None;
+        }
+        let lang = if self.extra.lyric_translate_lang.trim().is_empty() {
+            "id"
+        } else {
+            self.extra.lyric_translate_lang.trim()
+        };
+        let key = format!("{uri}:{:?}:{lang}", self.extra.lyric_translate_provider);
+        if let Some(found) = self.v.translations.get(&key) {
+            return found.clone();
+        }
+        if self.v.translations.len() >= 60 {
+            self.v.translations.clear()
+        }
+        self.v.translations.insert(key.clone(), None);
+        let config = rustify_core::translate::TranslateConfig {
+            provider: self.extra.lyric_translate_provider,
+            target_lang: lang.to_owned(),
+            api_key: self.extra.lyric_translate_api_key.clone(),
+        };
+        self.jobs.translations(
+            key,
+            l.lines.iter().map(|l| l.words.clone()).collect(),
+            config,
+        );
+        None
+    }
     /// Who wrote the lyrics down, and how they can be read.
     fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool) {
         let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
-        let chips = [(furigana, tr("Furigana"), &mut self.extra.no_furigana, false), (latin, tr("Romanization"), &mut self.extra.lyric_latin, true)];
+        let chips = [
+            (furigana, tr("Furigana"), &mut self.extra.no_furigana, false),
+            (latin, tr("Romanization"), &mut self.extra.lyric_latin, true),
+            (true, tr("Translate"), &mut self.extra.lyric_translate, true),
+        ];
         let chips: Vec<_> = chips.into_iter().filter(|c| c.0).map(|c| (c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
         let taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
         let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED) };
@@ -191,6 +237,7 @@ impl Desk {
             return;
         };
         let found = self.readings(&song.uri, l);
+        let translated = self.translations(&song.uri, l);
         let show = [!self.extra.no_furigana, self.extra.lyric_latin];
         let synced = l.sync_type != "UNSYNCED";
         let playing = self.audio.is_playing();
@@ -235,8 +282,12 @@ impl Desk {
         let paper = card.map(|_| self.cover_color(Some((&song.art, song.color))).lerp(Color::WHITE, 0.72));
         let done = ui.in_rect(("verse", &song.uri, big, card.is_some()), b, |ui| {
             let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
-            let source = (Arc::as_ptr(page.as_ref().unwrap()) as usize, found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize));
-            let metric = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, show, song.duration_ms));
+            let source = (
+                Arc::as_ptr(page.as_ref().unwrap()) as usize,
+                found.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
+                translated.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize),
+            );
+            let metric = ui.make_id(("metric", wrap.to_bits(), size.to_bits(), source, show, self.extra.lyric_translate, song.duration_ms));
             // What moves is kept apart from that, so it goes on when the lines are laid out anew.
             let id = ui.make_id(("motion", source.0));
             let frame = ui.ctx.frame;
@@ -250,13 +301,14 @@ impl Desk {
             let pad = size * 0.78;
             let voice_gap = size * 0.24;
             let reading = |i: usize| found.as_ref().and_then(|r| r.get(i));
+            let translation = |i: usize| translated.as_ref().and_then(|t| t.get(i)).map(String::as_str).filter(|s| !s.is_empty());
             // The rows and how high they are while they are shown.
             let laid: Rc<Vec<(Row, f32)>> = ui.ctx.try_get(metric).unwrap_or_else(|| {
                 let height = |r: &Row| match r.line {
                     Some(i) => {
-                        let mut h = Stack::new(ui, &l.lines[i].words, reading(i), show, &style).height;
+                        let mut h = Stack::new(ui, &l.lines[i].words, reading(i), translation(i), show, &style).height;
                         for (j, _) in &r.also {
-                            h += voice_gap + Stack::new(ui, &l.lines[*j].words, reading(*j), show, &small_style).height;
+                            h += voice_gap + Stack::new(ui, &l.lines[*j].words, reading(*j), translation(*j), show, &small_style).height;
                         }
                         h
                     }
@@ -374,8 +426,8 @@ impl Desk {
                     let mut voice_y = r.top() + pad * 0.5;
                     for (j, vwords, vstyle) in voices {
                         let text = &l.lines[j].words;
-                        let stack = Stack::new(ui, text, reading(j), show, vstyle);
-                        let Stack { main, base, ruby, latin, height } = stack;
+                        let stack = Stack::new(ui, text, reading(j), translation(j), show, vstyle);
+                        let Stack { main, base, ruby, latin, translation, translation_y, height } = stack;
                         let vr = rect(r.left(), voice_y, r.width(), height);
                         voice_y += height + voice_gap;
                         let (pressed, h) = if card == Some(false) {
@@ -444,6 +496,9 @@ impl Desk {
                         }
                         if let Some(l) = &latin {
                             ui.painter().text_scaled(vec2(left(l), at.y + base), l, dim.lerp(WHITE, lit).fade(0.72), scale, origin)
+                        }
+                        if let Some(t) = &translation {
+                            ui.painter().text_scaled(vec2(left(t), at.y + translation_y), t, dim.lerp(WHITE, lit).fade(0.76), scale, origin)
                         }
                     }
                 }

@@ -1887,6 +1887,49 @@ impl Desk {
             self.extra.lyric_latin ^= true;
             self.save()
         }
+        if self.setting_switch(ui, tr("Auto-translate lyrics (Indonesian)"), self.extra.lyric_translate) {
+            self.extra.lyric_translate ^= true;
+            self.save()
+        }
+        let tr_labels: Vec<&str> = rustify_core::translate::TranslateProvider::ALL
+            .iter()
+            .map(|p| p.label())
+            .collect();
+        if let Some(b) = self.setting(ui, tr("Translation engine")) {
+            let mut selected = self.extra.lyric_translate_provider.index();
+            let picked = ui.in_rect("translate-provider", b, |ui| {
+                ComboBox::new(&mut selected, &tr_labels)
+                    .width(b.width())
+                    .max_height(220.)
+                    .show(ui)
+            });
+            if picked {
+                let next = rustify_core::translate::TranslateProvider::from_index(selected);
+                if next != self.extra.lyric_translate_provider {
+                    self.extra.lyric_translate_provider = next;
+                    self.v.translations.clear();
+                    self.save();
+                }
+            }
+        }
+        if self.extra.lyric_translate_provider != rustify_core::translate::TranslateProvider::Google {
+            if let Some(b) = self.setting(ui, tr("Translation API key")) {
+                let r = ui.in_rect("translate-api-key", b, |ui| {
+                    ui.add(
+                        TextEdit::new(&mut self.extra.lyric_translate_api_key)
+                            .password()
+                            .hint(tr("API key"))
+                            .width(b.width()),
+                    )
+                });
+                self.v.editing |= r.focused;
+                if r.changed {
+                    self.v.translations.clear();
+                    self.save();
+                }
+            }
+            note(ui, tr("Leave empty to fall back to Google (Free)."));
+        }
         if let Some(b) = self.setting(ui, tr("Timing adjustment")) {
             if icon(
                 ui,

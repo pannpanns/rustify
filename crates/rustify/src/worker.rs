@@ -69,6 +69,7 @@ pub enum Event {
     /// The sound of a preview by its address.
     Clip(String, Option<Vec<u8>>),
     Readings(String, Vec<rustify_core::readings::LineReading>),
+    Translations(String, Vec<String>),
     ConnectTracks(Vec<String>, Vec<Track>),
     DownloadProgress(String, String, usize, usize),
     DownloadDone(String, DownloadOutcome),
@@ -631,6 +632,23 @@ impl Jobs {
     pub fn readings(&self, uri: String, lines: Vec<String>) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Readings(uri, rustify_core::readings::read(&lines))));
+    }
+    pub fn translations(
+        &self,
+        key: String,
+        lines: Vec<String>,
+        config: rustify_core::translate::TranslateConfig,
+    ) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(35),
+                rustify_core::translate::translate_lines(&lines, &config),
+            )
+            .await
+            .unwrap_or_default();
+            j.send(Event::Translations(key, result));
+        });
     }
     pub fn transcript(&self, uri: String, url: String) {
         let j = self.clone();

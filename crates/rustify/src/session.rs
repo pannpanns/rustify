@@ -2403,6 +2403,10 @@ impl Desk {
                     self.v.readings.insert(uri, Some(Arc::new(found)));
                     ctx.request_repaint()
                 }
+                Event::Translations(key, found) => {
+                    self.v.translations.insert(key, Some(Arc::new(found)));
+                    ctx.request_repaint()
+                }
                 Event::Played(songs) => {
                     for i in self.extra.played.iter_mut().filter(|i| i.artists.is_empty()) {
                         if let Some(t) = songs.iter().find(|t| t.uri == i.uri) {
