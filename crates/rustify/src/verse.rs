@@ -493,7 +493,7 @@ impl Desk {
                                 let tr_from = vwords.first().map_or(l.lines[j].start_ms, |w| w.from);
                                 let tr_until = vwords.last().map_or(line.until, |w| w.until).max(tr_from + 1);
                                 let tr_words = timed_words(t_str, tr_from, tr_until);
-                                let mut tr_looks = looks(&tr_words, t_str, t, now, false, mode == LyricMode::Word);
+                                let mut tr_looks = sung::looks(&tr_words, t_str, t, now, false, mode == LyricMode::Word);
                                 if !on {
                                     for l in &mut tr_looks {
                                         (l.1.lift, l.1.grow) = (l.1.lift * lit, l.1.grow * lit)
