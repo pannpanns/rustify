@@ -424,6 +424,7 @@ impl Desk {
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
         player.normalize(extra.normalized());
+        player.set_crossfade(u64::from(extra.crossfade_secs.min(12)) * 1000);
         player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.send(PlayerCommand::SetPace(extra.pace.unwrap_or(1.)));
         player.equalizer().configure(extra.eq_config());

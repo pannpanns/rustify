@@ -921,6 +921,9 @@ pub struct Extras {
     /// Songs are played as loud as they were made.
     pub no_normalize: bool,
     pub volume_level: VolumeLevel,
+    /// Global song crossfade duration in seconds (0..=12, 0 = off).
+    #[serde(default)]
+    pub crossfade_secs: u8,
     /// Whether the new Mix effects and looping controls were opted into.
     #[serde(default)]
     pub mix_effects: bool,

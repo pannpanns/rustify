@@ -1597,6 +1597,30 @@ impl Desk {
             self.player.equalizer().configure(self.extra.eq_config());
             self.save()
         }
+        if let Some(b) = self.setting(ui, tr("Crossfade songs")) {
+            let secs = self.extra.crossfade_secs.min(12);
+            let (value, ended) = slider_in(
+                ui,
+                b,
+                "crossfade-secs",
+                tr("Crossfade songs"),
+                f32::from(secs),
+                0.0..=12.0,
+                " s",
+                secs > 0,
+            );
+            if let Some(value) = value {
+                let next = value.map_or(0, |v| (v.round() as u8).min(12));
+                if next != self.extra.crossfade_secs {
+                    self.extra.crossfade_secs = next;
+                    self.player.set_crossfade(u64::from(next) * 1000);
+                }
+            }
+            if ended {
+                self.save()
+            }
+        }
+        note(ui, tr("Smoothly fade between songs (0 s disables crossfade)."));
         if let Some(b) = self.setting(ui, tr("Audio output")) {
             if pill(ui, "output", b, tr("Choose device"), Some(Icon::Devices), false) {
                 self.v.pane = Pane::AudioOutput;

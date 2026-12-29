@@ -309,6 +309,8 @@ pub enum PlayerCommand {
     /// How the songs of a context go over into each other, by the uris of the outgoing and the
     /// incoming one. An empty map turns it off.
     SetMix { context_uri: String, blends: HashMap<(String, String), Blend> },
+    /// Global smooth crossfade length between tracks in milliseconds (0 disables, max 12000).
+    SetCrossfade(u64),
     PreviewMix { songs: [(String, u64); 2], blend: Blend },
     /// Update an audible pair in place. Discard restores the saved blend without
     /// starting another audition.
@@ -530,6 +532,10 @@ impl Player {
         self.send(PlayerCommand::SetAutoplay(on));
     }
 
+    pub fn set_crossfade(&self, ms: u64) {
+        self.send(PlayerCommand::SetCrossfade(ms));
+    }
+
     pub fn set_blocked_artists(&self, artists: Vec<String>) {
         self.send(PlayerCommand::SetBlockedArtists(artists));
     }
@@ -586,6 +592,7 @@ pub struct QueueModel {
     broken: HashSet<String>,
     mix_context: String,
     blends: HashMap<(String, String), Blend>,
+    crossfade_ms: u64,
 }
 
 impl Default for QueueModel {
@@ -614,6 +621,7 @@ impl Default for QueueModel {
             broken: HashSet::new(),
             mix_context: String::new(),
             blends: HashMap::new(),
+            crossfade_ms: 0,
         }
     }
 }
@@ -986,13 +994,43 @@ impl QueueModel {
 
     /// The song `current` is to be blended into, and how.
     fn next_blend(&self, current: &Track) -> Option<(&Track, Blend)> {
-        if !self.auto_advance || self.repeat == RepeatMode::Track
-            || self.blends.is_empty() || self.context_uri != self.mix_context {
+        if !self.auto_advance || self.repeat == RepeatMode::Track {
             return None;
         }
         let next = self.peek_next().filter(|t| t.narration.is_none())?;
-        let blend = self.blends.get(&(current.uri.clone(), next.uri.clone()))?;
-        Some((next, *blend))
+        if !self.blends.is_empty() && self.context_uri == self.mix_context {
+            if let Some(blend) = self.blends.get(&(current.uri.clone(), next.uri.clone())) {
+                return Some((next, *blend));
+            }
+        }
+        if self.crossfade_ms >= 250
+            && current.narration.is_none()
+            && self.current_track().is_some_and(|c| c.uri == current.uri)
+            && !current.uri.starts_with("spotify:episode:")
+            && !next.uri.starts_with("spotify:episode:")
+        {
+            let dur = current.duration_ms;
+            if dur > 2000 {
+                let length_ms = self.crossfade_ms.min(dur / 3);
+                if length_ms >= 250 {
+                    return Some((
+                        next,
+                        Blend {
+                            leave_ms: dur - length_ms,
+                            enter_ms: 0,
+                            length_ms,
+                            bars: 0,
+                            speed: 1.,
+                            volume: VolumeBlend::Smooth,
+                            eq: EqBlend::None,
+                            filter: FilterBlend::None,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+        None
     }
 
     /// Advances to a song that already plays. The queue may have changed since it was chosen.
@@ -2578,6 +2616,12 @@ impl Engine {
                     self.publish();
                 }
             }
+            PlayerCommand::SetCrossfade(ms) => {
+                self.queue.crossfade_ms = ms.min(12_000);
+                if self.refresh_duration() {
+                    self.publish();
+                }
+            }
             PlayerCommand::SetAutoAdvance(on) => {
                 self.queue.auto_advance = on;
                 self.state.auto_advance = on;
@@ -3082,7 +3126,8 @@ impl Engine {
                 self.state.duration_ms = duration_ms;
                 changed = true;
             } else if pos < self.state.duration_ms && self.state.duration_ms == duration_ms
-                && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off
+                && (!self.queue.blends.is_empty() || self.queue.crossfade_ms >= 250)
+                && self.state.ab_repeat == AbRepeat::Off
             {
                 if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
                     if pos <= b.leave_ms && b.leave_ms < duration_ms {
@@ -3743,6 +3788,26 @@ mod blends {
         q.append_autoplay(vec![track("more"), track("and more")]);
         q.blends = pairs(&[tracks[3].clone(), track("more"), track("and more")]);
         assert_eq!(next(&q, &tracks[3]).as_deref(), Some("more"));
+        // Global crossfade works without playlist blends, skips episodes, and clamps short songs.
+        let mut q = QueueModel::default();
+        let mut long_a = track("long_a");
+        long_a.duration_ms = 180_000;
+        let mut long_b = track("long_b");
+        long_b.duration_ms = 180_000;
+        q.set_context("List", CONTEXT, vec![long_a.clone(), long_b.clone()], 0);
+        q.crossfade_ms = 6_000;
+        let (t, b) = q.next_blend(&long_a).expect("global crossfade active");
+        assert_eq!(t.uri, long_b.uri);
+        assert_eq!((b.leave_ms, b.length_ms, b.volume), (174_000, 6_000, VolumeBlend::Smooth));
+        let mut short_a = track("short_a");
+        short_a.duration_ms = 9_000;
+        q.set_context("List", CONTEXT, vec![short_a.clone(), long_b.clone()], 0);
+        q.crossfade_ms = 12_000;
+        let (_, b) = q.next_blend(&short_a).expect("clamped crossfade");
+        assert_eq!((b.leave_ms, b.length_ms), (6_000, 3_000));
+        let ep = Track { uri: "spotify:episode:1".into(), title: "ep".into(), duration_ms: 180_000, playable: true, ..Default::default() };
+        q.set_context("Show", "spotify:show:1", vec![ep.clone(), long_b], 0);
+        assert!(q.next_blend(&ep).is_none(), "episodes do not crossfade");
         q.advance_to("spotify:track:more");
         assert_eq!(next(&q, &track("more")).as_deref(), Some("and more"));
     }

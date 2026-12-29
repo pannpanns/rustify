@@ -1008,8 +1008,24 @@ impl Desk {
             return false;
         }
         let item = self.v.suggestions.items[n - words].0.clone();
-        self.open_found(ctx, item, None);
+        if item.kind == EntityKind::Track || item.uri.starts_with("spotify:track:") {
+            self.play_found(ctx, item);
+        } else {
+            self.open_found(ctx, item, None);
+        }
         true
+    }
+    /// Plays a playable item directly from the search dropdown without opening its page.
+    fn play_found(&mut self, ctx: &mut Context, item: RecentItem) {
+        ctx.set_focus(None);
+        self.v.suggest_open = false;
+        self.v.search_history_open = false;
+        self.remember_history(item.clone());
+        if let Some(route) = Route::link(&item.uri) {
+            self.play_route(ctx, route);
+        } else {
+            self.go(Route::Search(item.title));
+        }
     }
     /// Opens something from the lists below the search field.
     fn open_found(&mut self, ctx: &mut Context, item: RecentItem, from: Option<Rect>) {
@@ -1069,7 +1085,7 @@ impl Desk {
         let typed = if hints { self.v.suggestions.query.clone() } else { String::new() };
         let pick = self.v.suggest_pick.filter(|_| hints);
         let loading = self.v.history_loading;
-        let (mut word, mut thing, mut gone, mut clear) = (None, None, None, false);
+        let (mut word, mut thing, mut played, mut gone, mut clear) = (None, None, None, None, false);
         // What is typed already stands out from the rest.
         let split = |ui: &mut Ui, a: Rect, s: &str| -> f32 {
             let same = s.get(..typed.len()).filter(|x| !x.is_empty() && x.to_lowercase() == typed.to_lowercase() && x.chars().next().map(char::is_uppercase) == typed.chars().next().map(char::is_uppercase));
@@ -1151,6 +1167,32 @@ impl Desk {
                     let round = item.kind == EntityKind::Artist || person || item.uri.starts_with("spotify:author:");
                     let art = sub(b, 17., 8., 46., 46.);
                     self.cover(ui, art, &item.art, round, if person { Icon::User } else { Icon::Music });
+                    let is_track = item.kind == EntityKind::Track || item.uri.starts_with("spotify:track:");
+                    let playable = !person && !item.uri.starts_with("spotify:author:") && Route::link(&item.uri).is_some();
+                    let active = self.audio.now_playing.as_ref().is_some_and(|t| t.uri == item.uri)
+                        || self.audio.is_context_active(&item.uri);
+                    let playing_this = active && self.audio.is_on();
+                    let mut cover_play = false;
+                    if playable {
+                        let show = h.max(if active { 1. } else { 0. });
+                        let (pr, ph) = hit(
+                            ui,
+                            ("suggest-play", &item.uri),
+                            art,
+                            if playing_this { tr("Pause") } else { tr("Play") },
+                        );
+                        if show > 0.01 {
+                            let corner = if round { Corner::Capsule } else { Corner::Radius(cover_radius(art.width())) };
+                            ui.painter().fill(art, corner, Color::black((0.46 + 0.14 * ph) * show));
+                            ui.painter().icon(
+                                art.center() + vec2(if playing_this { 0. } else { 1. }, 0.),
+                                18.,
+                                if playing_this { Icon::Pause } else { Icon::Play },
+                                WHITE.fade(show),
+                            );
+                        }
+                        cover_play = pr.clicked();
+                    }
                     let wide = b.width() - 70. - if hints { EDGE } else { 50. };
                     let end = split(ui, sub(b, 70., 14., wide - if *rated { 18. } else { 0. }, 20.), title);
                     if *rated {
@@ -1174,8 +1216,14 @@ impl Desk {
                     }
                     if taken {
                         gone = Some(item.uri.clone())
+                    } else if cover_play {
+                        played = Some(item.clone())
                     } else if r.clicked() {
-                        thing = Some((item.clone(), art))
+                        if is_track {
+                            played = Some(item.clone())
+                        } else {
+                            thing = Some((item.clone(), art))
+                        }
                     }
                 }
             })
@@ -1186,7 +1234,9 @@ impl Desk {
         if clear {
             self.clear_history()
         }
-        if let Some(s) = word {
+        if let Some(item) = played {
+            self.play_found(ctx, item)
+        } else if let Some(s) = word {
             ctx.set_focus(None);
             self.v.query = s.clone();
             self.v.suggest_open = false;
@@ -1223,6 +1273,7 @@ impl Desk {
         let loading = self.v.history_loading;
         let (mut gone, mut clear, mut browse) = (None, false, false);
         let mut opened: Option<(RecentItem, Rect)> = None;
+        let mut played: Option<RecentItem> = None;
         Panel::new("recent-searches", panel).material(ctx.theme.thick.over_text()).presence(t).order(Order::Window).padding(12.).corner(self.look.radius).show(ctx, |ui| {
             ui.opacity *= t;
             ui.enabled = open;
@@ -1252,14 +1303,46 @@ impl Desk {
                         let round = item.kind == EntityKind::Artist || person || item.uri.starts_with("spotify:author:");
                         let art = sub(b, 6., 6., 40., 40.);
                         self.cover(ui, art, &item.art, round, if person { Icon::User } else { Icon::Music });
+                        let is_track = item.kind == EntityKind::Track || item.uri.starts_with("spotify:track:");
+                        let playable = !person && !item.uri.starts_with("spotify:author:") && Route::link(&item.uri).is_some();
+                        let active = self.audio.now_playing.as_ref().is_some_and(|t| t.uri == item.uri)
+                            || self.audio.is_context_active(&item.uri);
+                        let playing_this = active && self.audio.is_on();
+                        let mut cover_play = false;
+                        if playable {
+                            let show = h.max(if active { 1. } else { 0. });
+                            let (pr, ph) = hit(
+                                ui,
+                                ("recent-play", &item.uri),
+                                art,
+                                if playing_this { tr("Pause") } else { tr("Play") },
+                            );
+                            if show > 0.01 {
+                                let corner = if round { Corner::Capsule } else { Corner::Radius(cover_radius(art.width())) };
+                                ui.painter().fill(art, corner, Color::black((0.46 + 0.14 * ph) * show));
+                                ui.painter().icon(
+                                    art.center() + vec2(if playing_this { 0. } else { 1. }, 0.),
+                                    16.,
+                                    if playing_this { Icon::Pause } else { Icon::Play },
+                                    WHITE.fade(show),
+                                );
+                            }
+                            cover_play = pr.clicked();
+                        }
                         text(ui, sub(b, 58., 6., b.width() - 104., 22.), title, 14.5, Weight::Semibold, WHITE);
                         text(ui, sub(b, 58., 28., b.width() - 104., 18.), &i18n::subtitle(&item.subtitle), 12.5, Weight::Regular, MUTED);
                         let old = ui.opacity;
                         ui.opacity *= h;
                         if icon(ui, ("forget", &item.uri), sub(b, b.width() - 42., 9., 34., 34.), Icon::Close, tr("Remove from recent searches"), false) {
                             gone = Some(item.uri.clone())
+                        } else if cover_play {
+                            played = Some(item.clone())
                         } else if r.clicked() {
-                            opened = Some((item.clone(), art))
+                            if is_track {
+                                played = Some(item.clone())
+                            } else {
+                                opened = Some((item.clone(), art))
+                            }
                         }
                         ui.opacity = old;
                     }
@@ -1309,7 +1392,9 @@ impl Desk {
             ctx.set_focus(None);
             self.go(Route::Search(String::new()))
         }
-        if let Some((item, from)) = opened {
+        if let Some(item) = played {
+            self.play_found(ctx, item)
+        } else if let Some((item, from)) = opened {
             ctx.set_focus(None);
             match Route::link(&item.uri) {
                 Some(route) => {
