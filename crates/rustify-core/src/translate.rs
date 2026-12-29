@@ -3,12 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const GOOGLE_BATCH_MAX_LINES: usize = 30;
-const GOOGLE_BATCH_MAX_BYTES: usize = 2800;
+const GOOGLE_BATCH_MAX_LINES: usize = 25;
+const GOOGLE_BATCH_MAX_BYTES: usize = 2500;
 const LLM_BATCH_MAX_LINES: usize = 60;
 const DEEPL_BATCH_MAX_LINES: usize = 50;
 
@@ -277,16 +278,108 @@ Respond with ONLY a valid JSON array of strings, with no extra commentary.\n{inp
     )
 }
 
-async fn google_request(client: &reqwest::Client, text: &str, lang: &str) -> Option<String> {
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 16);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn encode_q_form(batch: &[String]) -> String {
+    let mut body = String::new();
+    for (i, line) in batch.iter().enumerate() {
+        if i > 0 {
+            body.push('&');
+        }
+        body.push_str("q=");
+        body.push_str(&percent_encode(line));
+    }
+    body
+}
+
+fn parse_google_t_response(val: &Value, expected_len: usize) -> Option<Vec<String>> {
+    let arr = val.as_array()?;
+    if expected_len == 1 {
+        if let Some(first) = arr.first() {
+            if let Some(s) = first.as_str() {
+                return Some(vec![s.to_owned()]);
+            }
+            if let Some(inner) = first.as_array() {
+                if let Some(s) = inner.first().and_then(Value::as_str) {
+                    return Some(vec![s.to_owned()]);
+                }
+            }
+        }
+        return None;
+    }
+    if arr.len() != expected_len {
+        return None;
+    }
+    let mut out = Vec::with_capacity(expected_len);
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            out.push(s.to_owned());
+        } else if let Some(s) = item.as_array().and_then(|a| a.first()).and_then(Value::as_str) {
+            out.push(s.to_owned());
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn dedup_lines(lines: &[String]) -> (Vec<(usize, usize)>, Vec<String>) {
+    let mut map: Vec<(usize, usize)> = Vec::new();
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if !is_translatable(line) {
+            continue;
+        }
+        let key = line.trim().to_owned();
+        let u_idx = match seen.get(&key) {
+            Some(&existing) => existing,
+            None => {
+                let next = unique.len();
+                unique.push(line.clone());
+                seen.insert(key, next);
+                next
+            }
+        };
+        map.push((idx, u_idx));
+    }
+    (map, unique)
+}
+
+async fn google_t_batch(
+    client: &reqwest::Client,
+    endpoint: &str,
+    client_param: &str,
+    batch: &[String],
+    lang: &str,
+) -> Option<Vec<String>> {
+    let body = encode_q_form(batch);
     let resp = client
-        .get("https://translate.googleapis.com/translate_a/single")
-        .query(&[
-            ("client", "gtx"),
-            ("sl", "auto"),
-            ("tl", lang),
-            ("dt", "t"),
-            ("q", text),
-        ])
+        .post(endpoint)
+        .query(&[("client", client_param), ("sl", "auto"), ("tl", lang)])
+        .header("User-Agent", "Mozilla/5.0")
+        .header(
+            "Content-Type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )
+        .body(body)
         .send()
         .await
         .ok()?;
@@ -294,24 +387,70 @@ async fn google_request(client: &reqwest::Client, text: &str, lang: &str) -> Opt
         return None;
     }
     let val: Value = resp.json().await.ok()?;
-    parse_google_response(&val)
+    parse_google_t_response(&val, batch.len())
+}
+
+async fn google_single_batch(
+    client: &reqwest::Client,
+    batch: &[String],
+    lang: &str,
+) -> Option<Vec<String>> {
+    let joined = batch.join("\n");
+    let body = format!("q={}", percent_encode(&joined));
+    let resp = client
+        .post("https://translate.googleapis.com/translate_a/single")
+        .query(&[("client", "gtx"), ("sl", "auto"), ("tl", lang), ("dt", "t")])
+        .header("User-Agent", "Mozilla/5.0")
+        .header(
+            "Content-Type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )
+        .body(body)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().await.ok()?;
+    let translated = parse_google_response(&val)?;
+    let parts: Vec<&str> = translated.split('\n').collect();
+    (parts.len() == batch.len()).then(|| parts.into_iter().map(str::to_owned).collect())
 }
 
 async fn translate_google(client: &reqwest::Client, lines: &[String], lang: &str) -> Vec<String> {
     let mut out = Vec::with_capacity(lines.len());
     for batch in chunk_lines(lines, GOOGLE_BATCH_MAX_LINES, Some(GOOGLE_BATCH_MAX_BYTES)) {
-        let joined = batch.join("\n");
-        if let Some(translated) = google_request(client, &joined, lang).await {
-            let parts: Vec<&str> = translated.split('\n').collect();
-            if parts.len() == batch.len() {
-                out.extend(parts.into_iter().map(str::to_owned));
-                continue;
-            }
+        if let Some(part) = google_t_batch(
+            client,
+            "https://translate.googleapis.com/translate_a/t",
+            "gtx",
+            batch,
+            lang,
+        )
+        .await
+        {
+            out.extend(part);
+            continue;
         }
-        for line in batch {
-            let one = google_request(client, line, lang).await.unwrap_or_default();
-            out.push(one);
+        if let Some(part) = google_t_batch(
+            client,
+            "https://clients5.google.com/translate_a/t",
+            "dict-chrome-ex",
+            batch,
+            lang,
+        )
+        .await
+        {
+            out.extend(part);
+            continue;
         }
+        if let Some(part) = google_single_batch(client, batch, lang).await {
+            out.extend(part);
+            continue;
+        }
+        // Keep alignment without firing dozens of single-line requests that trigger 429s.
+        out.extend(std::iter::repeat(String::new()).take(batch.len()));
     }
     out
 }
@@ -427,14 +566,7 @@ pub async fn translate_lines(lines: &[String], config: &TranslateConfig) -> Vec<
         return cached;
     }
 
-    let mut indices = Vec::new();
-    let mut texts = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
-        if is_translatable(line) {
-            indices.push(idx);
-            texts.push(line.clone());
-        }
-    }
+    let (line_map, texts) = dedup_lines(lines);
     let mut result = vec![String::new(); lines.len()];
     if texts.is_empty() {
         return result;
@@ -490,12 +622,14 @@ pub async fn translate_lines(lines: &[String], config: &TranslateConfig) -> Vec<
     };
 
     let mut any_non_empty = false;
-    for (idx, translated) in indices.into_iter().zip(translated_texts.into_iter()) {
-        let cleaned = clean_translation(&lines[idx], &translated);
-        if !cleaned.is_empty() {
-            any_non_empty = true;
+    for (idx, unique_idx) in line_map {
+        if let Some(translated) = translated_texts.get(unique_idx) {
+            let cleaned = clean_translation(&lines[idx], translated);
+            if !cleaned.is_empty() {
+                any_non_empty = true;
+            }
+            result[idx] = cleaned;
         }
-        result[idx] = cleaned;
     }
 
     if any_non_empty && !used_fallback {
@@ -578,5 +712,54 @@ mod tests {
         assert_eq!(deepl_target_lang("en"), "EN-US");
         assert_eq!(deepl_target_lang("pt"), "PT-BR");
         assert_eq!(deepl_target_lang("id"), "ID");
+    }
+
+    #[test]
+    fn encodes_q_form_correctly() {
+        assert_eq!(percent_encode("I'm here!"), "I%27m%20here%21");
+        assert_eq!(
+            encode_q_form(&["Hello world".into(), "A&B".into()]),
+            "q=Hello%20world&q=A%26B"
+        );
+    }
+
+    #[test]
+    fn parses_google_t_response_shapes() {
+        let one_flat: Value = serde_json::from_str(r#"["Halo dunia", "en"]"#).unwrap();
+        assert_eq!(
+            parse_google_t_response(&one_flat, 1),
+            Some(vec!["Halo dunia".into()])
+        );
+        let one_nested: Value = serde_json::from_str(r#"[["Halo dunia", "en"]]"#).unwrap();
+        assert_eq!(
+            parse_google_t_response(&one_nested, 1),
+            Some(vec!["Halo dunia".into()])
+        );
+        let multi_nested: Value =
+            serde_json::from_str(r#"[["Halo dunia", "en"], ["Selamat pagi", "en"]]"#).unwrap();
+        assert_eq!(
+            parse_google_t_response(&multi_nested, 2),
+            Some(vec!["Halo dunia".into(), "Selamat pagi".into()])
+        );
+        let multi_flat: Value = serde_json::from_str(r#"["Satu", "Dua"]"#).unwrap();
+        assert_eq!(
+            parse_google_t_response(&multi_flat, 2),
+            Some(vec!["Satu".into(), "Dua".into()])
+        );
+        assert_eq!(parse_google_t_response(&multi_flat, 3), None);
+    }
+
+    #[test]
+    fn deduplicates_repeated_lyric_lines() {
+        let input = vec![
+            "Hello".into(),
+            "♪".into(),
+            "World".into(),
+            "  Hello  ".into(),
+            "World".into(),
+        ];
+        let (map, unique) = dedup_lines(&input);
+        assert_eq!(unique, vec!["Hello".to_string(), "World".to_string()]);
+        assert_eq!(map, vec![(0, 0), (2, 1), (3, 0), (4, 1)]);
     }
 }

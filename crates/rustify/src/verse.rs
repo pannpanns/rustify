@@ -187,6 +187,7 @@ impl Desk {
         text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
         x = if flat { a.width() - taken } else { x + wide };
         let mut pressed = false;
+        let was_translate = self.extra.lyric_translate;
         for (label, w, flag, on) in chips {
             if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
                 *flag ^= true;
@@ -195,6 +196,11 @@ impl Desk {
             x += w + 6.
         }
         if pressed {
+            if !was_translate && self.extra.lyric_translate {
+                self.v.translations.retain(|_, v| {
+                    v.as_ref().is_some_and(|lines| lines.iter().any(|s| !s.is_empty()))
+                });
+            }
             self.save()
         }
     }

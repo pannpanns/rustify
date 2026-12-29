@@ -1889,6 +1889,11 @@ impl Desk {
         }
         if self.setting_switch(ui, tr("Auto-translate lyrics"), self.extra.lyric_translate) {
             self.extra.lyric_translate ^= true;
+            if self.extra.lyric_translate {
+                self.v.translations.retain(|_, v| {
+                    v.as_ref().is_some_and(|lines| lines.iter().any(|s| !s.is_empty()))
+                });
+            }
             self.save()
         }
         let lang_labels: Vec<&str> = rustify_core::translate::TRANSLATE_LANGUAGES
