@@ -174,6 +174,7 @@ impl Desk {
     fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, flat: bool) {
         let provider = l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"));
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
+        let was_translate = self.extra.lyric_translate;
         let chips = [
             (furigana, tr("Furigana"), &mut self.extra.no_furigana, false),
             (latin, tr("Romanization"), &mut self.extra.lyric_latin, true),
@@ -187,7 +188,6 @@ impl Desk {
         text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
         x = if flat { a.width() - taken } else { x + wide };
         let mut pressed = false;
-        let was_translate = self.extra.lyric_translate;
         for (label, w, flag, on) in chips {
             if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
                 *flag ^= true;
